@@ -28,6 +28,13 @@ export class ApprovalWorkflowEntity extends BaseEntity {
   @Property({ type: types.boolean, default: true })
   isActive: boolean = true;
 
+  /**
+   * Người trình được sửa luồng duyệt của phiếu khi đang soạn / bị trả lại: thêm bước (sửa, xóa thoải mái),
+   * xóa / đổi người duyệt bước gốc theo cờ requesterCanRemove / requesterCanChangeApprover của từng bước.
+   */
+  @Property({ type: types.boolean, default: false })
+  allowRequesterEdit: boolean = false;
+
   /** Phiên bản đang chạy — đơn mới sẽ gắn với phiên bản này */
   @ManyToOne("ApprovalWorkflowVersionEntity", { cascade: [], nullable: true })
   publishedVersion?: ApprovalWorkflowVersionEntity;

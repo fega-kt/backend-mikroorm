@@ -3,6 +3,7 @@ import { placementSchema } from "../approval-task/approval-task.validation";
 import { RequestFileCategory } from "../../services/approval-request/request-file.constants";
 import { RequestArchiveKind } from "../../services/approval-request/request-files-archive";
 import { ApprovalPriority, ApprovalRequestStatus } from "../../entities/approval-request";
+import { flowEditsSchema } from "../../services/approval-engine/flow-edits";
 
 const fileIds = z.array(z.string().trim().min(1)).max(50);
 
@@ -41,6 +42,8 @@ export const createApprovalRequestValidation = z.object({
   attachments: fileIds.default([]),
   /** Vị trí ký đặt sẵn cho các bước duyệt */
   signSlots: signSlots.default([]),
+  /** Người trình sửa luồng duyệt (quy trình phải cho phép) */
+  flowEdits: flowEditsSchema.nullable().optional(),
   /** true → tạo xong gửi luôn */
   submit: z.boolean().default(false),
 });
@@ -54,6 +57,8 @@ export const updateApprovalRequestValidation = z.object({
   attachments: fileIds.optional(),
   /** Có gửi thì thay toàn bộ ô ký đặt sẵn của văn bản đang soạn; không gửi thì giữ nguyên */
   signSlots: signSlots.optional(),
+  /** Có gửi thì thay phần sửa luồng (null → bỏ sửa, chạy đúng quy trình); không gửi thì giữ nguyên */
+  flowEdits: flowEditsSchema.nullable().optional(),
 });
 
 /** Xem trước luồng phê duyệt ở màn tạo tờ trình */
@@ -61,6 +66,10 @@ export const previewFlowValidation = z.object({
   requestType: z.string().trim().min(1),
   department: z.string().trim().min(1).optional(),
   payload: z.record(z.string(), z.unknown()).default({}),
+  /** Phiếu đang sửa (bị trả lại thì xem trước theo đúng phiên bản quy trình đã gắn) */
+  request: z.string().trim().min(1).optional(),
+  /** Phần sửa luồng đang soạn */
+  flowEdits: flowEditsSchema.nullable().optional(),
 });
 
 export const approvalRequestFilterValidation = z.object({

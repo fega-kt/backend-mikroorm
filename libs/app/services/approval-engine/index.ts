@@ -3,6 +3,7 @@ export * from "./form-schema";
 export * from "./attachment-config";
 export * from "./validate-graph";
 export * from "./graph-walker";
+export * from "./flow-edits";
 export * from "./approver-resolver";
 export * from "./approval-events";
 export * from "./approval-engine.service";

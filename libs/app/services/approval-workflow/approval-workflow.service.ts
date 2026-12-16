@@ -126,6 +126,7 @@ export class ApprovalWorkflowService extends BaseService<ApprovalWorkflowEntity>
         department: data.department ? em.getReference(DepartmentEntity, data.department) : undefined,
         priority: data.priority,
         isActive: data.isActive,
+        allowRequesterEdit: data.allowRequesterEdit ?? false,
         ...audit,
       });
       em.create(ApprovalWorkflowVersionEntity, {
@@ -157,6 +158,7 @@ export class ApprovalWorkflowService extends BaseService<ApprovalWorkflowEntity>
       description: workflow.description,
       priority: workflow.priority,
       isActive: workflow.isActive,
+      allowRequesterEdit: workflow.allowRequesterEdit,
       updatedAt: workflow.updatedAt,
       requestType: {
         id: workflow.requestType.id,
