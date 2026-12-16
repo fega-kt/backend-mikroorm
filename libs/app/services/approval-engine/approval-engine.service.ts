@@ -20,6 +20,7 @@ import { ApproverResolver } from "./approver-resolver";
 import { requestFilesError, type AttachmentConfig } from "./attachment-config";
 import {
   GroupMode,
+  isWaitNode,
   NodeType,
   NotifyChannel,
   notifiesRequester,
@@ -45,6 +46,7 @@ import {
   type TaskAccess,
 } from "./task-access";
 import { findStartNode, walkFrom } from "./graph-walker";
+import { applyFlowEdits, FlowEditError, FlowEditErrorCode, hasFlowEdits, type FlowEdits } from "./flow-edits";
 
 export enum ApprovalAction {
   Approve = "approve",
@@ -163,6 +165,10 @@ export class ApprovalEngineService {
       if (!resubmit || !request.workflowVersion) {
         request.workflowVersion = await this.pickWorkflowVersion(tx.em, request.requestType.id, request.department.id);
       }
+      // Luồng người trình đã sửa: ghi cứng luồng thực chạy của lượt này (null → chạy đúng phiên bản quy trình)
+      request.flowDefinition = hasFlowEdits(request.flowEdits)
+        ? await this.applyRequestFlowEdits(tx.em, request.workflowVersion.id, request.flowEdits)
+        : null;
       if (!request.code) request.code = await this.nextCode(tx.em, request.requestTypeVersion.prefix);
 
       request.round += 1;
@@ -746,22 +752,74 @@ export class ApprovalEngineService {
    * Xem trước luồng cho màn tạo tờ trình: chọn quy trình như khi gửi (theo loại + đơn vị trình) rồi chạy thử.
    * Không có quy trình → workflow null. Không ghi gì vào DB.
    */
-  async previewForRequest(input: { requestTypeId: string; departmentId: string; payload: Record<string, unknown>; requesterId: string }) {
+  async previewForRequest(input: {
+    requestTypeId: string;
+    departmentId: string;
+    payload: Record<string, unknown>;
+    requesterId: string;
+    /** Phiếu bị trả lại: gửi lại chạy đúng phiên bản đã gắn, không chọn lại */
+    versionId?: string;
+    /** Phần người trình sửa luồng (chưa lưu cũng được) */
+    flowEdits?: FlowEdits | null;
+  }) {
     const em = this.orm.em.fork();
-    let versionRef: ApprovalWorkflowVersionEntity;
-    try {
-      versionRef = await this.pickWorkflowVersion(em, input.requestTypeId, input.departmentId);
-    } catch {
-      return { workflow: null, path: [], steps: [], outcome: "blocked" as const };
+    let versionId = input.versionId;
+    if (!versionId) {
+      try {
+        versionId = (await this.pickWorkflowVersion(em, input.requestTypeId, input.departmentId)).id;
+      } catch {
+        return { workflow: null, path: [], steps: [], outcome: "blocked" as const };
+      }
     }
-    const version = await em.findOne(ApprovalWorkflowVersionEntity, { id: versionRef.id }, { populate: ["workflow"] });
-    const result = await this.simulate(
-      workflowDefinitionSchema.parse(version.definition),
-      input.payload,
-      input.requesterId,
-      input.departmentId,
-    );
-    return { workflow: { id: version.workflow.id, name: version.workflow.name, version: version.version }, ...result };
+    const version = await em.findOne(ApprovalWorkflowVersionEntity, { id: versionId }, { populate: ["workflow"] });
+    if (!version) return { workflow: null, path: [], steps: [], outcome: "blocked" as const };
+    const allowEdit = version.workflow.allowRequesterEdit;
+    let definition = workflowDefinitionSchema.parse(version.definition);
+    const edits = input.flowEdits;
+    // Phần sửa làm trên phiên bản khác (quy trình vừa phát hành bản mới, đổi đơn vị trình…) → xem luồng gốc, người trình sửa lại
+    const editsStale = hasFlowEdits(edits) && (!allowEdit || edits.versionId !== version.id);
+    let editError: { code: FlowEditErrorCode; nodeId?: string; detail?: string } | undefined;
+    if (hasFlowEdits(edits) && !editsStale) {
+      try {
+        definition = applyFlowEdits(definition, edits);
+      } catch (error) {
+        if (!(error instanceof FlowEditError)) throw error;
+        editError = { code: error.code, nodeId: error.nodeId, detail: error.detail };
+      }
+    }
+    const result = await this.simulate(definition, input.payload, input.requesterId, input.departmentId);
+    const added = new Set(!editsStale && !editError ? (edits?.added ?? []).map((step) => step.id) : []);
+    const nodes = new Map(definition.nodes.map((node) => [node.id, node]));
+    const steps = result.steps.map((step) => {
+      const node = nodes.get(step.nodeId);
+      if (!node || !isWaitNode(node)) return step;
+      const custom = added.has(node.id);
+      return {
+        ...step,
+        mode: node.type === NodeType.Parallel ? node.mode : undefined,
+        /** Bước người trình tự thêm */
+        custom,
+        canRemove: allowEdit && (custom || node.options.requesterCanRemove),
+        canChangeApprover: allowEdit && (custom || node.options.requesterCanChangeApprover || node.options.requesterCanEditConfig),
+        canEditConfig: allowEdit && (custom || node.options.requesterCanEditConfig),
+      };
+    });
+    return {
+      workflow: {
+        id: version.workflow.id,
+        name: version.workflow.name,
+        versionId: version.id,
+        version: version.version,
+        allowRequesterEdit: allowEdit,
+      },
+      startNodeId: findStartNode(definition).id,
+      /** Luồng sẽ chạy (đã áp phần sửa của người trình) — vẽ sơ đồ ở màn sửa tờ trình */
+      definition,
+      editsStale,
+      editError,
+      ...result,
+      steps,
+    };
   }
 
   /* ================= GRAPH ================= */
@@ -1067,8 +1125,43 @@ export class ApprovalEngineService {
 
   private async loadDefinition(em: EntityManager, request: ApprovalRequestEntity): Promise<WorkflowDefinition> {
     if (!request.workflowVersion) throw new BadRequestException("Request has no workflow");
+    if (request.flowDefinition) return workflowDefinitionSchema.parse(request.flowDefinition);
     const version = await em.findOne(ApprovalWorkflowVersionEntity, { id: request.workflowVersion.id });
     return workflowDefinitionSchema.parse(version.definition);
+  }
+
+  /**
+   * Luồng của phiếu sau khi áp phần người trình sửa lên phiên bản quy trình `versionId`.
+   * Báo lỗi nếu quy trình không cho người trình sửa luồng, phiên bản đã khác lúc sửa, hoặc phần sửa không hợp lệ.
+   * Dùng khi lưu phiếu (kiểm trước) và khi gửi (ghi luồng thực chạy).
+   */
+  async applyRequestFlowEdits(em: EntityManager, versionId: string, edits: FlowEdits): Promise<WorkflowDefinition> {
+    const version = await em.findOne(ApprovalWorkflowVersionEntity, { id: versionId }, { populate: ["workflow"] });
+    if (!version) throw new NotFoundException("Workflow version not found");
+    const base = workflowDefinitionSchema.parse(version.definition);
+    if (!hasFlowEdits(edits)) return base;
+    const fail = (code: FlowEditErrorCode, message: string, nodeId?: string) => new BadRequestException({ message, code, nodeId });
+    if (!version.workflow.allowRequesterEdit)
+      throw fail(FlowEditErrorCode.NotAllowed, "This workflow does not allow editing the approval flow");
+    if (edits.versionId !== version.id) {
+      throw fail(
+        FlowEditErrorCode.VersionChanged,
+        "The approval workflow has changed since the flow was edited, please review the flow again",
+      );
+    }
+    try {
+      return applyFlowEdits(base, edits);
+    } catch (error) {
+      if (error instanceof FlowEditError) {
+        throw new BadRequestException({
+          message: `Invalid approval flow edit: ${error.message}`,
+          code: error.code,
+          nodeId: error.nodeId,
+          detail: error.detail,
+        });
+      }
+      throw error;
+    }
   }
 
   /** Tờ trình Khẩn: hạn xử lý mỗi bước rút còn một nửa (nhắc / chuyển cấp sớm hơn) */

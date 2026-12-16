@@ -64,6 +64,7 @@ import { ApproverResolver } from "../approval-engine/approver-resolver";
 import { requestFilesError, resolveAttachmentConfig } from "../approval-engine/attachment-config";
 import { NodeType, workflowDefinitionSchema, type WaitNode } from "../approval-engine/definition.schema";
 import { ensureTableRowIds } from "../approval-engine/form-schema";
+import { hasFlowEdits, type FlowEdits } from "../approval-engine/flow-edits";
 import { buildTaskAccess, canActOnTask, holderUserId, isGroupTask, type TaskAccess } from "../approval-engine/task-access";
 
 const userBrief = (u?: UserEntity | null) => (u ? { id: u.id, fullName: u.fullName, avatar: u.avatar } : null);
@@ -221,7 +222,19 @@ export class ApprovalRequestService extends BaseService<ApprovalRequestEntity> {
   async previewFlow(data: PreviewFlowDto) {
     const user = this.getCurrentUser();
     const departmentId = await this.resolveSubmitUnit(data.department);
-    return this.engine.previewForRequest({ requestTypeId: data.requestType, departmentId, payload: data.payload, requesterId: user.id });
+    let versionId: string | undefined;
+    if (data.request) {
+      const request = await this.repo.findOne({ id: data.request, requester: user.id, deleted: { $ne: true } });
+      if (request?.status === ApprovalRequestStatus.Returned) versionId = request.workflowVersion?.id;
+    }
+    return this.engine.previewForRequest({
+      requestTypeId: data.requestType,
+      departmentId,
+      payload: data.payload,
+      requesterId: user.id,
+      versionId,
+      flowEdits: data.flowEdits,
+    });
   }
 
   async createRequest(data: CreateApprovalRequestDto) {
@@ -251,8 +264,11 @@ export class ApprovalRequestService extends BaseService<ApprovalRequestEntity> {
     const requestTypeVersion = await ensureLatestTypeVersion(this.em, requestType, this.getDefaultValuesForCreate());
     const formVersion = await ensureLatestFormVersion(this.em, requestType.form, this.getDefaultValuesForCreate());
     const payload = ensureTableRowIds(formVersion.formSchema, data.payload);
+    const flowEdits = hasFlowEdits(data.flowEdits) ? data.flowEdits : null;
+    if (flowEdits) await this.assertFlowEdits(flowEdits, requestType.id, departmentId);
     const request = this.em.create(ApprovalRequestEntity, {
       ...(data.id ? { id: data.id } : {}),
+      flowEdits,
       title: data.title,
       requestType,
       category: this.em.getReference(CategoryEntity, data.category),
@@ -427,6 +443,13 @@ export class ApprovalRequestService extends BaseService<ApprovalRequestEntity> {
     });
 
     if (data.signSlots) await this.saveSignSlots(request, data.signSlots);
+
+    if (data.flowEdits !== undefined) request.flowEdits = hasFlowEdits(data.flowEdits) ? data.flowEdits : null;
+    // Đổi đơn vị trình có thể đổi quy trình: kiểm lại phần sửa luồng đã lưu
+    if (hasFlowEdits(request.flowEdits) && (data.flowEdits !== undefined || data.department)) {
+      const pinned = request.status === ApprovalRequestStatus.Returned ? request.workflowVersion?.id : undefined;
+      await this.assertFlowEdits(request.flowEdits, request.requestType.id, request.department.id, pinned);
+    }
 
     if (changes.length) this.recordHistory(request, ApprovalHistoryAction.Update, { changes });
     if (files.added.length) this.recordHistory(request, ApprovalHistoryAction.FileAdd, { files: files.added });
@@ -708,7 +731,8 @@ export class ApprovalRequestService extends BaseService<ApprovalRequestEntity> {
       { populate: ["principal", "principal.user", "principal.group", "createdBy"], orderBy: { createdAt: "ASC" } },
     );
     const version = request.workflowVersion as ApprovalWorkflowVersionEntity | undefined;
-    const definition = version ? workflowDefinitionSchema.parse(version.definition) : null;
+    // Luồng thực chạy (đã áp phần người trình sửa) nếu có, không thì định nghĩa của phiên bản quy trình
+    const definition = version ? workflowDefinitionSchema.parse(request.flowDefinition ?? version.definition) : null;
 
     const isPending = request.status === ApprovalRequestStatus.Pending;
     // Task tôi được xử lý: của chính tôi (ưu tiên) hoặc được ủy quyền xử lý thay
@@ -778,6 +802,8 @@ export class ApprovalRequestService extends BaseService<ApprovalRequestEntity> {
       ),
       workflow: version ? { id: version.workflow.id, name: version.workflow.name, versionId: version.id, version: version.version } : null,
       definition,
+      /** Phần người trình sửa luồng (chỉ người trình xem để sửa tiếp) */
+      flowEdits: isRequester ? (request.flowEdits ?? null) : null,
       tasks: tasks.map((t) => ({
         id: t.id,
         round: t.round,
@@ -924,6 +950,15 @@ export class ApprovalRequestService extends BaseService<ApprovalRequestEntity> {
     }
     const version = await this.em.findOneOrFail(ApprovalWorkflowVersionEntity, versionId);
     return new Set(workflowDefinitionSchema.parse(version.definition).nodes.map((node) => node.id));
+  }
+
+  /**
+   * Kiểm phần sửa luồng theo quy trình sẽ chạy khi gửi: phiên bản đã gắn (phiếu bị trả lại) hoặc phiên bản chọn theo loại + đơn vị trình.
+   * Quy trình không cho sửa / đã đổi phiên bản / sửa không hợp lệ → BadRequest.
+   */
+  private async assertFlowEdits(edits: FlowEdits, requestTypeId: string, departmentId: string, pinnedVersionId?: string) {
+    const versionId = pinnedVersionId ?? (await this.engine.pickWorkflowVersion(this.em, requestTypeId, departmentId)).id;
+    await this.engine.applyRequestFlowEdits(this.em, versionId, edits);
   }
 
   /** Đặt lại ô ký đặt sẵn của văn bản đang soạn */

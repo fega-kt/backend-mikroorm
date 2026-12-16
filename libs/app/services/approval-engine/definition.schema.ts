@@ -98,6 +98,12 @@ export const stepOptionsSchema = z.object({
    * Bước này không tự động duyệt khi quá hạn và không duyệt hàng loạt được.
    */
   requireSignature: z.boolean().default(false),
+  /** Quy trình cho phép người trình sửa luồng: người trình được xóa bước này khỏi luồng của phiếu */
+  requesterCanRemove: z.boolean().default(false),
+  /** Quy trình cho phép người trình sửa luồng: người trình được đổi người duyệt của bước này */
+  requesterCanChangeApprover: z.boolean().default(false),
+  /** Quy trình cho phép người trình sửa luồng: người trình được sửa toàn bộ cấu hình bước này (người duyệt, SLA, tùy chọn, thông báo) */
+  requesterCanEditConfig: z.boolean().default(false),
 });
 
 /**

@@ -8,6 +8,8 @@ export const createApprovalWorkflowValidation = z.object({
   department: z.string().trim().min(1).optional().nullable(),
   priority: z.number().int().min(0).max(1000).default(0),
   isActive: z.boolean().default(true),
+  /** Người trình được sửa luồng duyệt của phiếu */
+  allowRequesterEdit: z.boolean().optional(),
 });
 
 export const updateApprovalWorkflowValidation = createApprovalWorkflowValidation.partial();

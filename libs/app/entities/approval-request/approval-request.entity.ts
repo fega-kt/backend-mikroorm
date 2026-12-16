@@ -7,6 +7,8 @@ import { CategoryEntity } from "../category/category.entity";
 import { RequestTypeEntity } from "../request-type/request-type.entity";
 import { RequestTypeVersionEntity } from "../request-type-version/request-type-version.entity";
 import { FormVersionEntity } from "../form-version/form-version.entity";
+import type { WorkflowDefinition } from "../../services/approval-engine/definition.schema";
+import type { FlowEdits } from "../../services/approval-engine/flow-edits";
 
 export enum ApprovalRequestStatus {
   Draft = "draft",
@@ -69,6 +71,17 @@ export class ApprovalRequestEntity extends BaseEntity {
   /** Gắn cứng khi gửi; admin sửa quy trình không ảnh hưởng đơn đang chạy */
   @ManyToOne({ cascade: [], entity: () => ApprovalWorkflowVersionEntity, nullable: true })
   workflowVersion?: ApprovalWorkflowVersionEntity;
+
+  /** Người trình sửa luồng duyệt (thêm bước, xóa / đổi người duyệt bước gốc) — chỉ sửa được khi đang soạn / bị trả lại */
+  @Property({ type: types.json, nullable: true })
+  flowEdits?: FlowEdits | null;
+
+  /**
+   * Luồng thực chạy của lượt gửi gần nhất = phiên bản quy trình + flowEdits, ghi lúc gửi.
+   * null → chạy đúng định nghĩa của workflowVersion (phiếu không sửa luồng).
+   */
+  @Property({ type: types.json, nullable: true })
+  flowDefinition?: WorkflowDefinition | null;
 
   @Property({ type: types.json })
   payload: Record<string, unknown> = {};
