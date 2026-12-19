@@ -145,6 +145,8 @@ Trong lúc chờ xử lý, trình xem dùng tệp gốc (vẫn xem được, ch�
 
 ### 6.4 Deploy giai đoạn 2 (Worker tại edge)
 
+> Hướng dẫn chi tiết từng bước, kiểm tra và xử lý sự cố: [guide-file-stream-worker.md](guide-file-stream-worker.md)
+
 Code đã có ở `workers/file-stream/`. Cần người có quyền trên account Cloudflare làm các bước sau:
 
 1. **Kiểm tra điều kiện**: bucket private (`R2_PRIVATE_BUCKET` của backend) phải nằm **cùng account** Cloudflare sẽ chạy Worker (binding R2 chỉ gắn được bucket cùng account). Domain dùng cho Worker phải là zone đã thêm vào account đó.
