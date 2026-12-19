@@ -23,7 +23,14 @@ import type { Readable } from "stream";
 import { fromBuffer } from "file-type";
 import * as path from "path";
 import { checkOfficeZip, hasOfficeZipParts } from "./office-zip";
-import { type ByteRange, orderedParallelStream, parseContentRangeTotal, splitByteRanges } from "./parallel-range-stream";
+import {
+  type ByteRange,
+  orderedParallelStream,
+  parallelChunkSize,
+  parseContentRangeTotal,
+  parseRangeHeader,
+  splitByteRanges,
+} from "./parallel-range-stream";
 import {
   ALLOWED_MIME_TYPES,
   CONTAINER_MIME_EXTENSIONS,
@@ -40,6 +47,11 @@ import {
   TEXT_EXTENSIONS,
   UPLOAD_URL_TTL_SECONDS,
 } from "./upload.constants";
+
+/** Đoạn nhỏ nhất khi chia song song: nhỏ hơn thì số request R2 tăng mà không nhanh thêm (độ trễ mở kết nối chiếm hết) */
+const MIN_PARALLEL_CHUNK = 64 * 1024;
+/** Đoạn đầu khi chưa biết độ dài (cả object / "bytes=a-"): nhỏ để có tổng dung lượng và byte đầu tới tay người nhận sớm */
+const OPEN_HEAD_CHUNK = 256 * 1024;
 
 /** Nội dung không phải loại của đuôi file (không nhận dạng được, hoặc văn bản Office thiếu thành phần) */
 const invalidContent = (ext: string) =>
@@ -416,41 +428,62 @@ export class UploadService {
   }
 
   /**
-   * Đọc object ở bucket private dạng stream (hỗ trợ Range để tua video).
+   * Đọc object ở bucket private dạng stream (hỗ trợ Range cho pdf.js và tua video).
    * Backend là bên duy nhất chạm vào bucket khi xem file: người xem không bao giờ nhận link tải tới R2.
    *
-   * Đọc cả object (không có Range, vd Document Server tải file) thì chia thành nhiều đoạn tải song song
-   * (R2_PARALLEL_DOWNLOADS kết nối, mỗi đoạn R2_PARALLEL_CHUNK_SIZE_MB) rồi ghép đúng thứ tự;
-   * người nhận vẫn thấy một response 200 bình thường.
+   * Một kết nối tới R2 qua đường quốc tế rất chậm nên mọi lần đọc (cả object hoặc một Range "bytes=a-b" / "bytes=a-")
+   * đều chia thành nhiều đoạn tải song song (tối đa R2_PARALLEL_DOWNLOADS kết nối) rồi ghép đúng thứ tự;
+   * người nhận vẫn thấy một response 200 / 206 bình thường. Đoạn chia đều cho các kết nối, kẹp trong
+   * [MIN_PARALLEL_CHUNK, R2_PARALLEL_CHUNK_SIZE_MB] — tệp nhỏ / Range nhỏ cũng dùng đủ kết nối.
    */
   async getObject(key: string, range?: string) {
     const concurrency = ENV.R2_PARALLEL_DOWNLOADS;
-    const chunkSize = ENV.R2_PARALLEL_CHUNK_SIZE_MB * 1024 * 1024;
-    const parallel = !range && concurrency > 1 && chunkSize > 0;
+    const maxChunk = ENV.R2_PARALLEL_CHUNK_SIZE_MB * 1024 * 1024;
+    const requested = range === undefined ? { start: 0, end: undefined } : parseRangeHeader(range);
+    const parallel = !!requested && concurrency > 1 && maxChunk > 0;
 
     const startedAt = performance.now();
-    // Tải song song: mở đoạn đầu trước để biết tổng dung lượng (Content-Range) và loại nội dung
-    const firstRange = parallel ? `bytes=0-${chunkSize - 1}` : range;
-    const result = await this.s3.send(new GetObjectCommand({ Bucket: this.privateBucket, Key: key, Range: firstRange }));
+    let headRange = range;
+    let chunk = 0;
+    if (parallel) {
+      const { start, end } = requested;
+      // Biết độ dài thì chia đều ngay; chưa biết (cả object / "bytes=a-") thì mở đoạn đầu nhỏ để lấy tổng dung lượng
+      chunk =
+        end === undefined
+          ? Math.min(OPEN_HEAD_CHUNK, maxChunk)
+          : parallelChunkSize(end - start + 1, concurrency, MIN_PARALLEL_CHUNK, maxChunk);
+      headRange = `bytes=${start}-${end === undefined ? start + chunk - 1 : Math.min(start + chunk - 1, end)}`;
+    }
+    const result = await this.s3.send(new GetObjectCommand({ Bucket: this.privateBucket, Key: key, Range: headRange }));
     // Đo hiệu năng xem file: thời gian R2 trả header (chưa gồm tải body) và metadata object
     this.logger.log(
-      `getObject key=${key} range=${range ?? "-"} parallel=${parallel ? `${concurrency}x${ENV.R2_PARALLEL_CHUNK_SIZE_MB}MB` : "off"} ` +
+      `getObject key=${key} range=${range ?? "-"} parallel=${parallel ? `${concurrency}x${Math.round(chunk / 1024)}KB` : "off"} ` +
         `headersMs=${Math.round(performance.now() - startedAt)} contentLength=${result.ContentLength ?? "-"} ` +
         `contentRange=${result.ContentRange ?? "-"} contentType=${result.ContentType ?? "-"}`,
     );
 
-    if (parallel) {
-      const total = parseContentRangeTotal(result.ContentRange) ?? result.ContentLength;
-      const rest = total === undefined ? [] : splitByteRanges(chunkSize, total, chunkSize);
+    const total = parseContentRangeTotal(result.ContentRange);
+    if (parallel && total !== undefined) {
+      const { start, end } = requested;
+      const last = Math.min(end ?? total - 1, total - 1);
+      const headEnd = Math.min(start + chunk - 1, last);
+      const restLength = last - headEnd;
+      // Cả object / "bytes=a-": giờ mới biết độ dài phần còn lại để chia đều cho các kết nối
+      const restChunk = end === undefined ? parallelChunkSize(restLength, concurrency, MIN_PARALLEL_CHUNK, maxChunk) : chunk;
+      const rest = restLength > 0 ? splitByteRanges(headEnd + 1, last + 1, restChunk) : [];
+      const body = rest.length
+        ? orderedParallelStream(rest, concurrency, (r, signal) => this.fetchRange(key, r, signal), result.Body as Readable)
+        : (result.Body as Readable);
+      // Không có Range: trả 200 như đọc cả object
+      if (range === undefined) {
+        return { body, contentType: result.ContentType, contentLength: total, contentRange: undefined, partial: false };
+      }
       return {
-        // Object không lớn hơn một đoạn: đoạn đầu đã là cả object
-        body: rest.length
-          ? orderedParallelStream(rest, concurrency, (r, signal) => this.fetchRange(key, r, signal), result.Body as Readable)
-          : (result.Body as Readable),
+        body,
         contentType: result.ContentType,
-        contentLength: total,
-        contentRange: undefined,
-        partial: false,
+        contentLength: last - start + 1,
+        contentRange: `bytes ${start}-${last}/${total}`,
+        partial: true,
       };
     }
 
