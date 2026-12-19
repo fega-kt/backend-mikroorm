@@ -1,0 +1,21 @@
+# Worker stream tệp private tại edge — hướng dẫn: docs/plan-file-view-performance.md (mục 6.4)
+name = "file-stream"
+main = "src/index.ts"
+compatibility_date = "2025-06-01"
+
+[observability]
+enabled = true
+
+# Bucket private — điền đúng tên như R2_PRIVATE_BUCKET của backend (bucket phải cùng account Cloudflare với Worker)
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "replace-with-private-bucket"
+
+[vars]
+# Origin của frontend, cách nhau dấu phẩy (vd "https://app.example.com,https://staging.example.com")
+ALLOWED_ORIGINS = ""
+
+# Secret (không ghi vào file): wrangler secret put FILE_VIEW_JWT_SECRET  ← cùng giá trị ONLYOFFICE_JWT_SECRET của backend
+
+# Domain riêng cho Worker (bỏ comment và sửa domain):
+# routes = [{ pattern = "files.example.com", custom_domain = true }]

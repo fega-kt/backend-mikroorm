@@ -66,10 +66,11 @@ Bấm xem → GET /file-view/:id      auth + 4–6 query DB nối tiếp (attach
 
 | | Việc | Chi tiết |
 |---|---|---|
-| ⚪ | Viết Worker `file-stream` | Nhận `GET /stream/:token` + header Range → verify JWT HS256 (cùng định dạng token hiện tại, đã có `key/mimetype/size` sau giai đoạn 1) → `env.BUCKET.get(key, { range })` → trả 200/206 kèm `Content-Range`, `Accept-Ranges`, `nosniff`, CSP sandbox, `Content-Disposition: inline`. Có thể thêm Cache API theo `key + range`. |
-| ⚪ | BE: trả `streamPath` tuyệt đối tới Worker | Env mới `FILE_STREAM_BASE_URL`; có thì `describe` trả URL Worker, không có thì giữ route backend. Route `file-view/stream` của backend giữ cho OnlyOffice và làm dự phòng. |
-| ⚪ | FE: dùng URL tuyệt đối khi `streamPath` đã là URL đầy đủ | `buildStreamUrl` bỏ qua base URL nếu `streamPath` bắt đầu bằng `https://`. |
-| 🧑‍🔧 | Tạo Worker & cấu hình Cloudflare | Xem mục 6.4. |
+| 🟢 | Viết Worker `file-stream` | `workers/file-stream/` (package riêng, không nằm trong build / Docker của backend). `GET\|HEAD /stream/:token`: kiểm JWT HS256 bằng Web Crypto (`typ=file-view`, `aud=native`, còn hạn, có `k/m`), đọc R2 qua binding theo Range (`bytes=a-b`, `a-`, `-n`; 416 khi vượt), trả 200/206 với header giống route stream của backend (`inline`, `no-store`, `nosniff`, CSP sandbox) + CORS theo `ALLOWED_ORIGINS` (preflight cache 1 ngày). Token bản xem cũ không có dung lượng → hỏi `BUCKET.head`. Object đổi dung lượng sau khi cấp token → tính lại đoạn. Token OnlyOffice (`aud=office`) bị từ chối — Document Server vẫn đi backend. Log mỗi request (`stream file=… range=… r2Ms=…`, xem bằng `pnpm tail` / Dashboard). Unit test `token.spec.ts` (ký bằng đúng hàm của backend → bảo đảm tương thích) và `range.spec.ts`, chạy chung `pnpm test:unit` của backend. Đã typecheck với `@cloudflare/workers-types` và bundle thử (`wrangler deploy --dry-run`, 6KB). |
+| 🟢 | BE: trả `streamPath` tuyệt đối tới Worker | Env mới `FILE_STREAM_BASE_URL`: có thì `describe` / `view-pdf` trả `https://<worker>/stream/<token>` cho PDF / ảnh / video / âm thanh; trống thì giữ `/file-view/stream/<token>` của backend (rollback). Route stream của backend giữ nguyên cho OnlyOffice và làm dự phòng. |
+| 🟢 | FE: dùng URL tuyệt đối khi `streamPath` đã là URL đầy đủ | `fileViewService.buildStreamUrl` trả nguyên nếu bắt đầu bằng `http(s)://`. Refresh token (401) đi lại `describe` nên tự lấy URL Worker mới. |
+| 🧑‍🔧 | Tạo Worker & cấu hình Cloudflare, bật env backend | Xem mục 6.4. |
+| ⚪ | (Tùy chọn, sau khi đo) Cache tại edge | Cache API theo `key + range` cho lần xem lại / nhiều người cùng xem một tệp. Chưa làm vì cần cân nhắc: tệp private nằm trong cache của PoP. |
 
 ### Giai đoạn 3 (tùy chọn): Word / PowerPoint
 
@@ -142,18 +143,36 @@ Trong lúc chờ xử lý, trình xem dùng tệp gốc (vẫn xem được, ch�
 - [ ] Để trình xem PDF mở > 30 phút rồi cuộn tiếp: tự xin token mới (401 → refresh) và tải tiếp được.
 - [ ] Log backend: `getObject … parallel=6x64KB` cho Range của pdf.js; điền số đo vào mục 5.
 
-### 6.4 Chuẩn bị Cloudflare cho giai đoạn 2
+### 6.4 Deploy giai đoạn 2 (Worker tại edge)
 
-1. Cloudflare Dashboard → **Workers & Pages** → tạo Worker `file-stream` (hoặc dùng `wrangler init`).
-2. **Bindings** → thêm R2 bucket binding tên `BUCKET` trỏ tới bucket private (`R2_PRIVATE_BUCKET`).
-3. **Settings → Variables → Secrets**: thêm `FILE_VIEW_JWT_SECRET` = đúng giá trị `ONLYOFFICE_JWT_SECRET` của backend (token xem đang ký bằng secret này). Không commit secret vào repo.
-4. **Custom domain**: gắn domain riêng, ví dụ `files.<domain-công-ty>`, cùng zone với app để có PoP gần người dùng.
-5. CORS trong Worker: cho phép origin của FE, header `Range`, expose `Content-Range, Content-Length, Accept-Ranges`.
-6. Sau khi Claude viết xong code Worker: `wrangler deploy`, đặt env backend `FILE_STREAM_BASE_URL=https://files.<domain>` rồi restart app API.
-7. Rollback: xóa `FILE_STREAM_BASE_URL` là quay về stream qua backend.
+Code đã có ở `workers/file-stream/`. Cần người có quyền trên account Cloudflare làm các bước sau:
+
+1. **Kiểm tra điều kiện**: bucket private (`R2_PRIVATE_BUCKET` của backend) phải nằm **cùng account** Cloudflare sẽ chạy Worker (binding R2 chỉ gắn được bucket cùng account). Domain dùng cho Worker phải là zone đã thêm vào account đó.
+2. **Sửa `workers/file-stream/wrangler.toml`** (commit lại được, không chứa secret):
+   - `bucket_name` = tên bucket private (thay `replace-with-private-bucket`);
+   - `ALLOWED_ORIGINS` = origin của frontend, ví dụ `"https://app.<domain>"` (nhiều origin cách nhau dấu phẩy; thêm `http://localhost:<port>` nếu muốn thử từ local);
+   - bỏ comment dòng `routes` và đặt domain riêng, ví dụ `files.<domain>`.
+3. **Đăng nhập và đặt secret** (chạy trong `workers/file-stream`):
+   ```bash
+   pnpm install
+   npx wrangler login
+   npx wrangler secret put FILE_VIEW_JWT_SECRET   # dán đúng giá trị ONLYOFFICE_JWT_SECRET của backend
+   ```
+   Không ghi secret vào file / commit. Secret của backend đổi thì phải đặt lại ở đây, nếu không Worker trả 401 cho mọi tệp.
+4. **Deploy Worker**: `pnpm run deploy`. Kiểm tra nhanh: `curl -i https://files.<domain>/stream/abc` phải trả `401 Invalid or expired link`.
+5. **Bật ở backend**: đặt env `FILE_STREAM_BASE_URL=https://files.<domain>` cho **app API** (và core API nếu có ngữ cảnh tệp ở core), rồi restart. Không cần deploy lại frontend (frontend mới của nhánh này đã hiểu URL tuyệt đối; phải deploy frontend trước hoặc cùng lúc với bước này).
+6. **Kiểm tra**:
+   - DevTools → Network: request Range của PDF đi tới `files.<domain>/stream/…`, trả `206`; có một request `OPTIONS` (preflight) cho lần đầu.
+   - Ảnh, video (tua giữa chừng), modal ký số hiển thị đúng; OnlyOffice vẫn mở được (vẫn đi backend).
+   - `npx wrangler tail` (trong `workers/file-stream`) thấy log `stream file=… status=206 r2Ms=…`.
+   - Điền số đo vào cột "Sau giai đoạn 2" ở mục 5.
+7. **Rollback**: xóa `FILE_STREAM_BASE_URL` ở backend rồi restart → quay về stream qua backend ngay (Worker để đó không ảnh hưởng).
+
+Chi phí: Workers Free 100k request / ngày; Paid $5 / tháng gồm 10 triệu request. Mỗi lần xem PDF ~5–20 request (+ preflight), video nhiều hơn. R2 không tính phí băng thông ra, mỗi đọc là một thao tác Class B.
 
 ## 7. Thay đổi về bảo mật cần biết
 
 - Token xem giờ chứa `key` object R2. Token vẫn được ký nên không sửa được, nhưng phần payload đọc được (base64) và để lộ đường dẫn lưu trữ (`Attachments/{requestId}/round-n/…`). Người xem vốn đã biết tờ trình và tên tệp nên mức lộ thấp.
 - Stream không kiểm lại DB ở mỗi Range: tệp bị xóa mềm sau khi đã cấp token thì vẫn xem tiếp được tới khi token hết hạn (≤ 30 phút với PDF/ảnh/video, ≤ 3 phút với OnlyOffice). Quyền vẫn được kiểm đầy đủ lúc cấp token, giống trước.
+- Giai đoạn 2: secret ký token xem (`ONLYOFFICE_JWT_SECRET`) có thêm một bản ở Cloudflare (Worker secret, không đọc lại được). Worker chỉ đọc được object ghi trong token hợp lệ, không có quyền ghi / xóa. URL stream lộ domain Worker thay vì domain backend; mô hình "có link + token còn hạn là xem được" không đổi.
 - Cache đoạn PDF chỉ nằm trong bộ nhớ tab (mất khi tải lại trang), không ghi xuống đĩa; `Cache-Control: no-store` giữ nguyên.
