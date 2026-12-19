@@ -34,6 +34,22 @@ export type FileViewLang = "vi" | "en" | "zh";
 
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
 
+/** Object R2 thực sự được stream khi xem một tệp */
+interface StreamObject {
+  key: string;
+  mimetype: string;
+  /** Dung lượng object; không biết (bản xem tạo trước khi có cột previewSize) thì undefined */
+  size?: number;
+}
+
+/** PDF đã có bản xem (object sắp xếp gọn) thì stream bản xem; còn lại stream tệp gốc. Tải xuống luôn là tệp gốc */
+function streamObjectOf(file: AttachmentEntity): StreamObject {
+  if (file.previewStatus === AttachmentPreviewStatus.Ready && file.previewKey) {
+    return { key: file.previewKey, mimetype: file.mimetype, size: file.previewSize ?? undefined };
+  }
+  return { key: file.key, mimetype: file.mimetype, size: file.size };
+}
+
 /**
  * Xem và tải tệp private trong hệ thống:
  * - quyền xem/tải do FileAccessPolicy của từng ngữ cảnh quyết định (phiếu, cài đặt…);
@@ -82,12 +98,13 @@ export class FileViewService {
     if (target.kind === FileViewKind.Unsupported) return base;
 
     if (target.kind !== FileViewKind.Office) {
+      const stream = streamObjectOf(file);
       const token = await signFileViewToken(
         this.secret,
-        { fileId: file.id, userId: user.id, audience: "native" },
+        { fileId: file.id, userId: user.id, audience: "native", ...stream },
         NATIVE_FILE_TOKEN_TTL_SECONDS,
       );
-      return { ...base, streamPath: `/file-view/stream/${token}` };
+      return { ...base, streamPath: `/file-view/stream/${token}`, streamSize: stream.size };
     }
 
     // Tệp quá lớn: Document Server mở rất chậm hoặc báo lỗi chung — trả unsupported để client cũ vẫn rơi về nút tải
@@ -100,7 +117,7 @@ export class FileViewService {
     }
     const token = await signFileViewToken(
       this.secret,
-      { fileId: file.id, userId: user.id, audience: "office" },
+      { fileId: file.id, userId: user.id, audience: "office", ...streamObjectOf(file) },
       OFFICE_FILE_TOKEN_TTL_SECONDS,
     );
     const config: Record<string, unknown> = {
@@ -182,10 +199,15 @@ export class FileViewService {
    */
   async describePdf(fileId: string) {
     const { user, file } = await this.resolveViewableFile(fileId);
-    const native = (view?: "pdf") =>
-      signFileViewToken(this.secret, { fileId: file.id, userId: user.id, audience: "native", view }, NATIVE_FILE_TOKEN_TTL_SECONDS);
+    const native = (stream: StreamObject, view?: "pdf") =>
+      signFileViewToken(
+        this.secret,
+        { fileId: file.id, userId: user.id, audience: "native", view, ...stream },
+        NATIVE_FILE_TOKEN_TTL_SECONDS,
+      );
     if (isPdf(file.filename)) {
-      const token = await native();
+      const stream = streamObjectOf(file);
+      const token = await native(stream);
       return {
         fileId: file.id,
         filename: file.filename,
@@ -193,6 +215,7 @@ export class FileViewService {
         size: file.size,
         kind: FileViewKind.Pdf,
         streamPath: `/file-view/stream/${token}`,
+        streamSize: stream.size,
       };
     }
     const pdfKey = await this.ensurePdfObject(file);
@@ -200,7 +223,7 @@ export class FileViewService {
     const head = await this.uploadService.getObject(pdfKey, "bytes=0-0");
     head.body.destroy();
     const size = Number(head.contentRange?.split("/")[1]) || 0;
-    const token = await native("pdf");
+    const token = await native({ key: pdfKey, mimetype: "application/pdf", size }, "pdf");
     return {
       fileId: file.id,
       filename: pdfFilenameOf(file.filename),
@@ -208,6 +231,7 @@ export class FileViewService {
       size,
       kind: FileViewKind.Pdf,
       streamPath: `/file-view/stream/${token}`,
+      streamSize: size || undefined,
     };
   }
 
@@ -247,6 +271,12 @@ export class FileViewService {
       } catch {
         throw new UnauthorizedException("Only the document server can fetch this file");
       }
+    }
+
+    // Token mới mang sẵn object cần stream (đã kiểm quyền lúc cấp): không đọc DB ở mỗi request Range
+    if (payload.key && payload.mimetype && payload.size !== undefined) {
+      const file = { id: payload.fileId, size: payload.size, mimetype: payload.mimetype };
+      return { file, object: await this.uploadService.getObject(payload.key, range) };
     }
 
     const file = await this.attachments.findOne({ id: payload.fileId, deleted: { $ne: true }, status: AttachmentStatus.Ready });

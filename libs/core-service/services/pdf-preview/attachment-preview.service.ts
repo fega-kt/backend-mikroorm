@@ -88,6 +88,7 @@ export class AttachmentPreviewService {
         const previewKey = previewKeyOf(file.key);
         await this.uploadService.putPrivateObject(previewKey, optimized, PDF_MIME);
         file.previewKey = previewKey;
+        file.previewSize = optimized.length;
         file.previewStatus = AttachmentPreviewStatus.Ready;
         this.logger.log(
           `PDF preview ready ${tag} previewKey=${previewKey} previewSize=${optimized.length} pageChunks=${inspection.pageChunks} ms=${Math.round(performance.now() - startedAt)}`,

@@ -35,6 +35,20 @@ describe("file view token", () => {
     await expect(verifyFileViewToken(secret, token)).resolves.toEqual({ fileId: "f1", userId: "u1", audience: "office" });
   });
 
+  it("mang theo object cần stream để stream không phải đọc DB", async () => {
+    const payload = {
+      fileId: "f1",
+      userId: "u1",
+      audience: "native" as const,
+      view: "pdf" as const,
+      key: "Previews/a.pdf",
+      mimetype: "application/pdf",
+      size: 1234,
+    };
+    const token = await signFileViewToken(secret, payload, 60);
+    await expect(verifyFileViewToken(secret, token)).resolves.toEqual(payload);
+  });
+
   it("từ chối token sai secret, hết hạn hoặc không phải loại file-view", async () => {
     const token = await signFileViewToken(secret, { fileId: "f1", userId: "u1", audience: "native" }, 60);
     await expect(verifyFileViewToken("other", token)).rejects.toThrow();

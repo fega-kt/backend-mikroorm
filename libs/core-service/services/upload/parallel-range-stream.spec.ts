@@ -1,6 +1,13 @@
 import { Readable } from "stream";
 import { describe, expect, it } from "vitest";
-import { type ByteRange, orderedParallelStream, parseContentRangeTotal, splitByteRanges } from "./parallel-range-stream";
+import {
+  type ByteRange,
+  orderedParallelStream,
+  parallelChunkSize,
+  parseContentRangeTotal,
+  parseRangeHeader,
+  splitByteRanges,
+} from "./parallel-range-stream";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const source = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 251));
@@ -24,6 +31,27 @@ describe("splitByteRanges / parseContentRangeTotal", () => {
   it("đọc tổng dung lượng từ Content-Range", () => {
     expect(parseContentRangeTotal("bytes 0-4194303/22053737")).toBe(22053737);
     expect(parseContentRangeTotal(undefined)).toBeUndefined();
+  });
+});
+
+describe("parseRangeHeader / parallelChunkSize", () => {
+  it("đọc Range một đoạn, bỏ qua dạng không chia được", () => {
+    expect(parseRangeHeader("bytes=0-262143")).toEqual({ start: 0, end: 262143 });
+    expect(parseRangeHeader("bytes=1048576-")).toEqual({ start: 1048576, end: undefined });
+    expect(parseRangeHeader("bytes=-500")).toBeUndefined();
+    expect(parseRangeHeader("bytes=0-1,5-9")).toBeUndefined();
+    expect(parseRangeHeader("bytes=9-5")).toBeUndefined();
+    expect(parseRangeHeader("items=0-5")).toBeUndefined();
+  });
+
+  it("chia đều cho các kết nối, kẹp trong [min, max]", () => {
+    const KB = 1024;
+    // Range 256KB của pdf.js, 6 kết nối: 43KB < min 64KB → 4 đoạn 64KB
+    expect(parallelChunkSize(256 * KB, 6, 64 * KB, 4096 * KB)).toBe(64 * KB);
+    // Ảnh 3MB: chia đều 6 đoạn ~512KB thay vì 1 đoạn 4MB
+    expect(parallelChunkSize(3072 * KB, 6, 64 * KB, 4096 * KB)).toBe(512 * KB);
+    // Tệp lớn: không vượt max
+    expect(parallelChunkSize(200 * 1024 * KB, 6, 64 * KB, 4096 * KB)).toBe(4096 * KB);
   });
 });
 

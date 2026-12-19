@@ -163,6 +163,7 @@ export async function copyRequestFiles(
       contextType: FileContextType.ApprovalRequest,
       refId: request.id,
       previewKey,
+      previewSize: previewKey ? file.previewSize : null,
       previewStatus:
         file.previewStatus === AttachmentPreviewStatus.Ready && !previewKey ? AttachmentPreviewStatus.Pending : file.previewStatus,
       createdBy: owner,

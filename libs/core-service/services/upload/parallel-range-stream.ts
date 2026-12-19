@@ -15,6 +15,25 @@ export function splitByteRanges(start: number, total: number, chunkSize: number)
   return ranges;
 }
 
+/**
+ * Đọc header Range một đoạn: "bytes=a-b" (end tính cả byte cuối) hoặc "bytes=a-" (tới hết object, end = undefined).
+ * Dạng suffix ("bytes=-n"), nhiều đoạn hay sai cú pháp → undefined (gửi nguyên header cho R2, không chia song song).
+ */
+export function parseRangeHeader(range: string): { start: number; end?: number } | undefined {
+  const match = /^bytes=(\d+)-(\d*)$/.exec(range.trim());
+  if (!match) return undefined;
+  const start = Number(match[1]);
+  const end = match[2] === "" ? undefined : Number(match[2]);
+  if (!Number.isSafeInteger(start)) return undefined;
+  if (end !== undefined && (!Number.isSafeInteger(end) || end < start)) return undefined;
+  return { start, end };
+}
+
+/** Kích thước mỗi đoạn khi chia `length` byte cho `concurrency` kết nối, kẹp trong [min, max] */
+export function parallelChunkSize(length: number, concurrency: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, Math.ceil(length / Math.max(1, concurrency))));
+}
+
 /** Tổng dung lượng object từ header Content-Range ("bytes 0-99/12345" → 12345) */
 export function parseContentRangeTotal(contentRange: string | undefined): number | undefined {
   const total = contentRange?.match(/\/(\d+)$/)?.[1];

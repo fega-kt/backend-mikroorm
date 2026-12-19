@@ -79,6 +79,13 @@ export class AttachmentEntity extends BaseEntity {
   @Property({ type: types.string, nullable: true })
   previewKey?: string | null;
 
+  /**
+   * Dung lượng bản xem (byte): trình xem PDF cần biết đúng dung lượng object được stream để tải trước đoạn cuối (xref)
+   * song song với đoạn đầu. Rỗng với bản xem tạo trước khi có cột này (trình xem bỏ qua bước tải trước).
+   */
+  @Property({ type: types.integer, nullable: true })
+  previewSize?: number | null;
+
   /** Trạng thái tạo bản xem (AttachmentPreviewStatus) */
   @Property({ type: types.string, default: AttachmentPreviewStatus.None })
   previewStatus: AttachmentPreviewStatus = AttachmentPreviewStatus.None;
