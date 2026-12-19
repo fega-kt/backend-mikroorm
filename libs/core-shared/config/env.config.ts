@@ -35,6 +35,11 @@ export const ENV = {
   ONLYOFFICE_URL: process.env.ONLYOFFICE_URL,
   /** Secret JWT của Document Server (cùng giá trị với JWT_SECRET của container) */
   ONLYOFFICE_JWT_SECRET: process.env.ONLYOFFICE_JWT_SECRET,
+  /**
+   * Địa chỉ Worker stream tệp tại edge (workers/file-stream, vd https://files.example.com): có thì trình xem PDF / ảnh /
+   * video đọc tệp thẳng từ Worker thay vì qua backend; để trống = stream qua backend như cũ (cũng là cách rollback)
+   */
+  FILE_STREAM_BASE_URL: process.env.FILE_STREAM_BASE_URL,
   /** Base URL để Document Server gọi về backend tải tệp (vd: http://host.docker.internal:2001/api) */
   ONLYOFFICE_FILE_BASE_URL: process.env.ONLYOFFICE_FILE_BASE_URL,
   /** Bắt buộc request tải tệp của Document Server mang JWT hợp lệ; chỉ tắt (false) khi đã xác nhận bản DS không gửi kèm */

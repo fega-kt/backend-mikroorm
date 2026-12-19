@@ -34,6 +34,13 @@ export type FileViewLang = "vi" | "en" | "zh";
 
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
 
+/**
+ * Đường dẫn stream cho trình duyệt (PDF / ảnh / video / âm thanh): URL tuyệt đối tới Worker tại edge nếu đã cấu hình
+ * FILE_STREAM_BASE_URL (đọc R2 ngay tại PoP gần người dùng), không thì route stream của backend (client ghép base URL).
+ */
+const nativeStreamPath = (token: string) =>
+  ENV.FILE_STREAM_BASE_URL ? `${trimSlash(ENV.FILE_STREAM_BASE_URL)}/stream/${token}` : `/file-view/stream/${token}`;
+
 /** Object R2 thực sự được stream khi xem một tệp */
 interface StreamObject {
   key: string;
@@ -104,7 +111,7 @@ export class FileViewService {
         { fileId: file.id, userId: user.id, audience: "native", ...stream },
         NATIVE_FILE_TOKEN_TTL_SECONDS,
       );
-      return { ...base, streamPath: `/file-view/stream/${token}`, streamSize: stream.size };
+      return { ...base, streamPath: nativeStreamPath(token), streamSize: stream.size };
     }
 
     // Tệp quá lớn: Document Server mở rất chậm hoặc báo lỗi chung — trả unsupported để client cũ vẫn rơi về nút tải
@@ -214,7 +221,7 @@ export class FileViewService {
         mimetype: file.mimetype,
         size: file.size,
         kind: FileViewKind.Pdf,
-        streamPath: `/file-view/stream/${token}`,
+        streamPath: nativeStreamPath(token),
         streamSize: stream.size,
       };
     }
@@ -230,7 +237,7 @@ export class FileViewService {
       mimetype: "application/pdf",
       size,
       kind: FileViewKind.Pdf,
-      streamPath: `/file-view/stream/${token}`,
+      streamPath: nativeStreamPath(token),
       streamSize: size || undefined,
     };
   }

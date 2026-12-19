@@ -18,7 +18,7 @@ export default defineConfig({
   plugins: [swc.vite({ module: { type: "es6" } })],
   resolve: { alias },
   test: {
-    include: ["{apps,jobs,libs}/**/*.spec.ts"],
+    include: ["{apps,jobs,libs}/**/*.spec.ts", "workers/*/src/**/*.spec.ts"],
     environment: "node",
     // test tích hợp dùng chung một database
     fileParallelism: false,

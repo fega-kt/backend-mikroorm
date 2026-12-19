@@ -11,6 +11,7 @@ docker-data/
 mongo-data/
 .claude/
 docs/
+workers/
 .tsbuildinfo
 tsconfig.tsbuildinfo
 .vscode/
