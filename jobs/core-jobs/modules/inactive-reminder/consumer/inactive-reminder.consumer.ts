@@ -35,11 +35,13 @@ export class InactiveReminderConsumer implements OnModuleInit {
     this.logger.log(`Received inactive reminder message for user ${payload.userId} with ${payload.days} days threshold`);
 
     const em = this.orm.em.fork();
-    const allowListSetting = await em.findOne(AppSettingEntity, {
-      key: AppSettingType.INACTIVE_EMAIL_ALLOWED_LIST,
+    const whitelistSetting = await em.findOne(AppSettingEntity, {
+      key: AppSettingType.INACTIVE_EMAIL_WHITELIST,
       deleted: { $ne: true },
     });
-    const allowedList: string[] = parseValueArray<string>(allowListSetting?.value).filter((v): v is string => typeof v === "string");
+    const whitelist = parseValueArray<string>(whitelistSetting?.value)
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => v.trim().toLowerCase());
 
     const user = await em.findOne(
       UserEntity,
@@ -55,8 +57,7 @@ export class InactiveReminderConsumer implements OnModuleInit {
 
     if (!user) return skip("User not found");
     const { fullName, loginName } = user;
-    if (!allowedList.length) return skip("No allowed list configured, inactive reminder not sent");
-    if (!allowedList.includes(loginName)) return skip(`Email ${loginName} not in allowed list, skipping inactive reminder`);
+    if (whitelist.includes(loginName.trim().toLowerCase())) return skip(`Email ${loginName} is in whitelist, skipping inactive reminder`);
 
     // Mỗi lần gửi là một lần thử, cộng dồn qua các lần "Gửi lại"; ghi ngay trước khi gửi để job dừng giữa chừng vẫn đếm đúng
     const previous = payload.queueId ? ((await this.activityLogQueueService.findOne(payload.queueId))?.attempts ?? 0) : 0;

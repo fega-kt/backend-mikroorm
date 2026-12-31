@@ -85,7 +85,8 @@ export const APP_SETTING_META: Record<AppSettingType, AppSettingMeta> = {
     isShow: true,
     rule: { min: 1, max: 365, integer: true },
   },
-  [AppSettingType.INACTIVE_EMAIL_ALLOWED_LIST]: { type: AppSettingValueType.EMAILS, isShow: true },
+  [AppSettingType.INACTIVE_EMAIL_ALLOWED_LIST]: { type: AppSettingValueType.EMAILS, isShow: false },
+  [AppSettingType.INACTIVE_EMAIL_WHITELIST]: { type: AppSettingValueType.EMAILS, isShow: true },
   [AppSettingType.INACTIVE_LOCK_DAYS]: {
     type: AppSettingValueType.NUMBER,
     isShow: true,
