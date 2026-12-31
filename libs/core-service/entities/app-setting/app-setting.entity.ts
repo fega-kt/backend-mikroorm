@@ -4,7 +4,12 @@ import { Entity, Enum, Property, types, Unique } from "@mikro-orm/core";
 export enum AppSettingType {
   // ===== SYSTEM =====
   INACTIVE_DAYS_THRESHOLD = "inactive_days_threshold",
+  /**
+   * @deprecated Không còn dùng (thay bằng INACTIVE_EMAIL_WHITELIST). Giữ lại vì bảng app_settings có thể còn dòng mang key này.
+   */
   INACTIVE_EMAIL_ALLOWED_LIST = "inactive_email_allowed_list",
+  /** Email (loginName) KHÔNG gửi mail nhắc lâu không hoạt động; trống / chưa cấu hình → gửi cho tất cả */
+  INACTIVE_EMAIL_WHITELIST = "inactive_email_whitelist",
   /**
    * Số ngày không hoạt động thì tự khóa tài khoản (ban Supabase + isActive=false, chỉ admin mở lại).
    * 0 / chưa cấu hình → tắt. Phải lớn hơn INACTIVE_DAYS_THRESHOLD (ngưỡng nhắc), nếu không cron khóa bỏ qua.

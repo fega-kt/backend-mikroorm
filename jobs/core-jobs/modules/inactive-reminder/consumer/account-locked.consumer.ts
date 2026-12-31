@@ -12,7 +12,7 @@ import type { ConsumeMessage } from "amqplib";
 import { Resend } from "resend";
 
 /**
- * Gửi email báo tài khoản đã bị khóa vì lâu không đăng nhập. Không qua allow-list của mail nhắc: bật INACTIVE_LOCK_DAYS
+ * Gửi email báo tài khoản đã bị khóa vì lâu không đăng nhập. Không xét whitelist của mail nhắc: bật INACTIVE_LOCK_DAYS
  * đã là bước bật tính năng, và người bị khóa phải biết lý do.
  */
 @Injectable()
